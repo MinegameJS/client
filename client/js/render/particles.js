@@ -465,6 +465,9 @@ export class Particles {
     return this.add(p);
   }
 
+  // EnchantmentTableParticle.NautilusProvider: the enchanting particle's path with the nautilus sprite
+  nautilus(x, y, z, mx, my, mz) { const q = this.enchant(x, y, z, mx, my, mz); if (q) { q.sprite = 'nautilus'; q.spriteMode = undefined; } return q; }
+
   enchant(x, y, z, mx, my, mz) {
     const p = { x, y, z, mx, my, mz, sprite:'enchant',spriteMode:'random', collide: false };
     p.sx = x; p.sy = y; p.sz = z;
@@ -735,12 +738,13 @@ export class Particles {
       case 'landing_lava':emit((x,y,z)=>this.fallingDrop(x,y,z,true,true));break;
       case 'campfire_cosy_smoke':case 'campfire_signal_smoke':emit((x,y,z)=>this.campfireSmoke(x,y,z,type==='campfire_signal_smoke'));break;
       case 'composter':emit((x,y,z)=>this.simpleRising(x,y,z,0,{sprite:'composter',scale:.5,my:0}));break;
-      case 'flash':case 'sneeze':case 'end_rod':case 'totem_of_undying':case 'damage_indicator':case 'dragon_breath':case 'spit':case 'squid_ink':case 'sweep_attack':case 'bubble_pop':case 'current_down':case 'bubble_column_up':case 'nautilus':case 'dolphin':
+      case 'flash':case 'sneeze':case 'end_rod':case 'totem_of_undying':case 'damage_indicator':case 'dragon_breath':case 'spit':case 'squid_ink':case 'sweep_attack':case 'bubble_pop':case 'current_down':case 'bubble_column_up':case 'dolphin':
         emit((x,y,z,mx,my,mz)=>this.nativeParticle(type,x,y,z,mx,my,mz));break;
       case 'angry_villager': emit((x, y, z) => this.simpleRising(x, y, z, 81, { my: 0 })); break;
       case 'happy_villager': case 'mycelium': emit((x, y, z) => this.simpleRising(x, y, z, type === 'happy_villager' ? 82 : 0, { my: 0.0, scale: type === 'happy_villager' ? 1.5 : 0.5, r: type === 'mycelium' ? 0.4 : 1, g: type === 'mycelium' ? 0.4 : 1, b: type === 'mycelium' ? 0.7 : 1 })); break;
       case 'note': emit((x, y, z, mx) => this.simpleRising(x, y, z, 64, { my: 0.2, maxAge: 6, r: Math.sin(mx * Math.PI * 2) * 0.65 + 0.35, g: Math.sin((mx + 1 / 3) * Math.PI * 2) * 0.65 + 0.35, b: Math.sin((mx + 2 / 3) * Math.PI * 2) * 0.65 + 0.35 })); break;
       case 'portal': emit((x, y, z, mx, my, mz) => this.portal(x, y, z, mx, my, mz)); break;
+      case 'nautilus': emit((x, y, z, mx, my, mz) => this.nautilus(x, y, z, mx, my, mz)); break;
       case 'enchant': emit((x, y, z, mx, my, mz) => this.enchant(x, y, z, mx, my, mz)); break;
       case 'flame': emit((x, y, z, mx, my, mz) => this.flame(x, y, z, mx, my, mz)); break;
       case 'lava': emit((x, y, z) => this.lava(x, y, z)); break;
