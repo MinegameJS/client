@@ -418,7 +418,7 @@ const KEY_BINDINGS = {
   screenshot: ['key.screenshot', 'key.categories.misc'], perspective: ['key.togglePerspective', 'key.categories.misc'],
   zoom: ['minecraftjs.key.zoom', 'minecraftjs.extras.title'],
   smoothCamera: ['key.smoothCamera', 'key.categories.misc'],
-  swapHands: ['key.swapHands', 'key.categories.inventory'], advancements: ['key.advancements', 'key.categories.misc'],
+  swapHands: ['key.swapOffhand', 'key.categories.inventory'], advancements: ['key.advancements', 'key.categories.misc'],
   saveToolbarActivator: ['key.saveToolbarActivator', 'key.categories.creative'], loadToolbarActivator: ['key.loadToolbarActivator', 'key.categories.creative'],
   fullscreen: ['key.fullscreen', 'key.categories.misc'], spectatorOutlines: ['key.spectatorOutlines', 'key.categories.misc'],
 };

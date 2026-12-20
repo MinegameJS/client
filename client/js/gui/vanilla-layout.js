@@ -44,7 +44,7 @@ export const VANILLA_UI = {
     "key.sneak": "key.categories.movement",
     "key.sprint": "key.categories.movement",
     "key.inventory": "key.categories.inventory",
-    "key.swapHands": "key.categories.inventory",
+    "key.swapOffhand": "key.categories.inventory",
     "key.drop": "key.categories.inventory",
     "key.use": "key.categories.gameplay",
     "key.attack": "key.categories.gameplay",
