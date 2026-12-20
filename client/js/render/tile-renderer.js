@@ -1,3 +1,6 @@
+import { boxesMesh as conduitBoxes } from './boxmodel.js';
+import { mat4 as conduitMat4 } from '../gfx/math.js';
+import { getFluidState as conduitFluid } from '../world/fluids.js';
 import { DEFAULT_TAGS } from '../game/default-tags.js';
 import{signTextItems}from'./sign-text-layout.js';
 import{isShulkerBox,shulkerTexture}from'./shulker-box.js';
@@ -140,6 +143,7 @@ export class TileEntityRenderer {
     else if (isSign(n)) type = 'sign';
     else if (skullType(n) !== undefined) type = 'skull';
     else if (n === 'spawner') type = 'spawner';
+    else if (n === 'conduit') type = 'conduit';
     else if (n.endsWith('_banner') || n.endsWith('_wall_banner')) type = 'banner';
     else if (n === 'enchanting_table') type = 'book';
     else if (n === 'bell') type = 'bell';
@@ -179,7 +183,7 @@ export class TileEntityRenderer {
       if (!s || s.nonAir === 0) continue;
        for (let i = 0; i < 4096; i++) {
          const state = s.blocks[i], name = getBlock(state).name;
-         if (name === 'chest' || name === 'trapped_chest' || name === 'ender_chest' || isSign(name) || (name === 'campfire'||name==='soul_campfire') || name === 'lectern' ||
+         if (name === 'spawner' || name === 'conduit' || name === 'chest' || name === 'trapped_chest' || name === 'ender_chest' || isSign(name) || (name === 'campfire'||name==='soul_campfire') || name === 'lectern' ||
             name.endsWith('_bed') || name.endsWith('_banner') || name.endsWith('_wall_banner') || skullType(name) !== undefined ||
             name === 'flower_pot' || name === 'end_portal' || name === 'end_gateway' || isShulkerBox(name) ||
            name === 'enchanting_table' || name === 'beacon' || name === 'bell') {
@@ -201,7 +205,7 @@ export class TileEntityRenderer {
     const st = w.getState(pos.x, pos.y, pos.z);
     if (!data) return;
     // Flower pot contents -> mesher property override
-    if (getBlock(st).name === 'flower_pot' || action === 5) {
+    if (getBlock(st).name === 'flower_pot') { // 1.12 TileEntityFlowerPot only; 1.13+ action 5 is the conduit (ConduitBlockEntity.getUpdatePacket)
       let item = data.Item;
       if (typeof item === 'number') item = FLOWER_POT_IDS[item];
       const list = item ? FLOWER_POT[item] : null;
@@ -214,6 +218,7 @@ export class TileEntityRenderer {
     if (!t) return;
     t.data = data;
     if (t.type === 'spawner') { this._readSpawner(t, data); return; }
+    if (t.type === 'conduit') { this._readConduit(t, data); return; }
     if(nbt)t.nbt=nbt;
     if (t.type === 'sign' && data.Text1 !== undefined) {
       t.lines = [1,2,3,4].map(n=>chatToLegacy(data['Text'+n]||''));
@@ -255,6 +260,95 @@ export class TileEntityRenderer {
     s.rot = (s.rot + Math.fround(1000 / Math.fround(s.delay + 200))) % 360;
   }
 
+  _conduit(t) { return t.conduit || (t.conduit = { ticks: 0, rot: 0, active: false, hunting: false, frame: [], targetUuid: null, target: null }); }
+
+  // ConduitBlockEntity.load: the destroy target's UUID (Target int array)
+  _readConduit(t, data) {
+    const c = this._conduit(t);
+    const a = data.Target; c.targetUuid = a && a.length === 4 ? [...a].map((n) => (n >>> 0).toString(16).padStart(8, '0')).join('').replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-') : null;
+  }
+
+  // ConduitBlockEntity client tick: every 40 game ticks the 3x3x3 must be water and the frame (prismarine, prismarine
+  // bricks, sea lantern, dark prismarine on the 5x5x5 crosses) counted: 16+ active, 42+ hunting (open eye). Particles
+  // run every tick from whatever frame was last counted, active or not; the spin only advances while active.
+  _tickConduit(t) {
+    const g = this.game, w = g.world, c = this._conduit(t);
+    c.ticks++;
+    if (Number(w.worldAge) % 40 === 0) {
+      c.frame.length = 0;
+      let water = true;
+      for (let x = -1; x <= 1 && water; x++) for (let y = -1; y <= 1 && water; y++) for (let z = -1; z <= 1 && water; z++) if (!conduitFluid(w.getState(t.x + x, t.y + y, t.z + z))?.isWater) water = false;
+      if (water) {
+        for (let x = -2; x <= 2; x++) for (let y = -2; y <= 2; y++) for (let z = -2; z <= 2; z++) {
+          const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
+          if ((ax <= 1 && ay <= 1 && az <= 1) || ((x !== 0 || (ay !== 2 && az !== 2)) && (y !== 0 || (ax !== 2 && az !== 2)) && (z !== 0 || (ax !== 2 && ay !== 2)))) continue;
+          const n = getBlock(w.getState(t.x + x, t.y + y, t.z + z))?.name;
+          if (n === 'prismarine' || n === 'prismarine_bricks' || n === 'sea_lantern' || n === 'dark_prismarine') c.frame.push([x, y, z]);
+        }
+      }
+      c.active = c.frame.length >= 16;
+      c.hunting = c.frame.length >= 42;
+    }
+    // updateClientTarget: the entity with that UUID inside the block's box grown by 8
+    if (!c.targetUuid) c.target = null;
+    else if (!c.target || !this._conduitIs(c, c.target)) {
+      c.target = null;
+      for (const e of g.entities.all()) {
+        const hw = (e.width || 0) / 2;
+        if (e.x + hw > t.x - 8 && e.x - hw < t.x + 9 && e.y + (e.height || 0) > t.y - 8 && e.y < t.y + 9 && e.z + hw > t.z - 8 && e.z - hw < t.z + 9 && this._conduitIs(c, e)) { c.target = e; break; }
+      }
+      if (!c.target) c.targetUuid = null;
+    }
+    const s = Math.sin((c.ticks + 35) * 0.1) / 2 + 0.5, f = (s * s + s) * 0.3;
+    const ox = (t.x + 0.5), oy = (t.y + 1.5 + f), oz = (t.z + 0.5);
+    for (const [x, y, z] of c.frame) {
+      if (Math.floor(Math.random() * 50) !== 0) continue;
+      g.particles.nautilus(ox, oy, oz, -0.5 + Math.random() + x, -2 + Math.random() + y, -0.5 + Math.random() + z);
+    }
+    if (c.target) {
+      const e = c.target, ew = e.width || 0, eh = e.height || 0;
+      g.particles.nautilus(e.x, e.y + (e.eyeHeight ?? eh * 0.85), e.z, (-0.5 + Math.random()) * (3 + ew), -1 + Math.random() * eh, (-0.5 + Math.random()) * (3 + ew));
+    }
+    if (c.active) c.rot += 1;
+  }
+
+  _conduitIs(c, e) { const match = (e) => e.uuid === c.targetUuid; return match(e); }
+
+  // ConduitRenderer: inactive, the shell turned by getActiveRotation(0) taken as degrees; active, the cage bobbing and
+  // spinning about (0.5, 1, 0.5), two wind layers (horizontal / vertical / sideways every 66 ticks) and the eye facing
+  // the camera, all lit with the conduit's packed light
+  _frameConduit(t, partial) {
+    const g = this.game, c = this._conduit(t), P = t.conduitParts, M = conduitMat4;
+    const sky = g.world.getSkyLight(t.x, t.y, t.z), blk = g.world.getBlockLight(t.x, t.y, t.z);
+    for (const m of Object.values(P.mats)) m.params.setLight(sky, blk);
+    const time = c.ticks + partial, px = 1 / 16;
+    P.shell.visible = !c.active;
+    P.cage.visible = P.wind1.visible = P.wind2.visible = P.eye.visible = c.active;
+    if (!c.active) {
+      const m = M.identity(P.shell.matrix);
+      M.translate(m, m, 0.5, 0.5, 0.5); M.rotateY(m, m, Math.fround(c.rot * -0.0375) * D2R); M.scale(m, m, px, px, px);
+      return;
+    }
+    const spin = Math.fround(Math.fround((c.rot + partial) * -0.0375) * 57.295776);
+    let b = Math.sin(time * 0.1) / 2 + 0.5; b = b * b + b;
+    let m = M.identity(P.cage.matrix);
+    M.translate(m, m, 0.5, 0.3 + b * 0.2, 0.5); M.rotate(m, m, spin * D2R, 0.5, 1, 0.5); M.scale(m, m, px, px, px);
+    const mode = Math.floor(c.ticks / 66) % 3, frame = Math.floor(this.ticks / 3) % 22;
+    const windMat = mode === 1 ? P.mats.windVertical : P.mats.wind;
+    for (const n of [P.wind1, P.wind2]) { n.drawables[0].mesh = P.wind[frame]; n.drawables[0].mat = windMat; }
+    m = M.identity(P.wind1.matrix); M.translate(m, m, 0.5, 0.5, 0.5);
+    if (mode === 1) M.rotateX(m, m, Math.PI / 2); else if (mode === 2) M.rotateZ(m, m, Math.PI / 2);
+    M.scale(m, m, px, px, px);
+    m = M.identity(P.wind2.matrix); M.translate(m, m, 0.5, 0.5, 0.5); M.scale(m, m, 0.875, 0.875, 0.875);
+    M.rotateX(m, m, Math.PI); M.rotateZ(m, m, Math.PI); M.scale(m, m, px, px, px);
+    const yaw = g.renderer.camYawDeg ?? 0, pitch = g.renderer.camPitchDeg ?? 0;
+    P.eye.drawables[0].mat = c.hunting ? P.mats.openEye : P.mats.closedEye;
+    m = M.identity(P.eye.matrix);
+    M.translate(m, m, 0.5, 0.3 + b * 0.2, 0.5); M.scale(m, m, 0.5, 0.5, 0.5);
+    M.rotateY(m, m, -yaw * D2R); M.rotateX(m, m, pitch * D2R); M.rotateZ(m, m, Math.PI);
+    M.scale(m, m, 1 / 12, 1 / 12, 1 / 12);
+  }
+
   onBlockAction(p) {
     const b = blocks[p.blockId];
     if (!b) return;
@@ -278,7 +372,7 @@ export class TileEntityRenderer {
   tick() {
     this.ticks++;
     const g = this.game;
-    for (const t of this.tiles.values()) if (t.type === 'spawner' && t.spawner) this._tickSpawner(t);
+    for (const t of this.tiles.values()) if (t.type === 'spawner' && t.spawner) this._tickSpawner(t); else if (t.type === 'conduit') this._tickConduit(t);
     const beaconUpdate = (Number(g.world.worldAge) || this.ticks) % 80 === 0;
     for (const t of this.tiles.values()) {
       if(t.type==='campfire'&&g.player&&Math.hypot(t.x-g.player.x,t.y-g.player.y,t.z-g.player.z)<64) {
@@ -644,6 +738,28 @@ export class TileEntityRenderer {
         t.gateway = gateway;
         break;
       }
+      case 'conduit': {
+        // ConduitRenderer models: shell 6^3 and cage 8^3 (32x16), wind 16^3 frames 32 px apart, eye 8x8x0 (+0.01)
+        const box = (x, y, z, dx, dy, dz, inflate, u, v, w, h) => conduitBoxes([{ x, y, z, dx, dy, dz, inflate, mirror: false, u, v }], w, h);
+        const part = (mesh, m) => { const n = new Node(); n.matrix = new Float32Array(16); n.addDrawable(mesh, m); n.drawables[0].order = m.order || 0; obj.add(n); return n; };
+        const mats = {
+          shell: entityMaterial('entity/conduit/base.png', { alphaTest: 0.1, cull: true }),
+          cage: entityMaterial('entity/conduit/cage.png', { alphaTest: 0.1 }),
+          wind: entityMaterial('entity/conduit/wind.png', { alphaTest: 0.1 }),
+          windVertical: entityMaterial('entity/conduit/wind_vertical.png', { alphaTest: 0.1 }),
+          openEye: entityMaterial('entity/conduit/open_eye.png', { alphaTest: 0.1 }),
+          closedEye: entityMaterial('entity/conduit/closed_eye.png', { alphaTest: 0.1 }),
+        };
+        const wind = Array.from({ length: 22 }, (_, i) => box(-8, -8, -8, 16, 16, 16, 0, 0, 32 * i, 64, 1024));
+        t.conduitParts = {
+          mats, wind,
+          shell: part(box(-3, -3, -3, 6, 6, 6, 0, 0, 0, 32, 16), mats.shell),
+          cage: part(box(-4, -4, -4, 8, 8, 8, 0, 0, 0, 32, 16), mats.cage),
+          wind1: part(wind[0], mats.wind), wind2: part(wind[0], mats.wind),
+          eye: part(box(-4, -4, 0, 8, 8, 0, 0.01, 0, 0, 16, 16), mats.closedEye),
+        };
+        break;
+      }
       default: break;
     }
     if (mat) t.mat = mat;
@@ -797,6 +913,8 @@ export class TileEntityRenderer {
         const f = t.prevLid + (t.lid - t.prevLid) * partial;
         t.shulkerLid.position.set(0, -f * 0.5 * 16, 0);
         t.shulkerLid.rotation.set(0, 270 * f * D2R, 0);
+      } else if (t.type === 'conduit' && t.conduitParts) {
+        this._frameConduit(t, partial);
       } else if (t.type === 'spawner') {
         g.entityRenderer.spawnerMob(t, partial);
       } else if (t.type === 'skull' && (t.dragonJaw || t.piglinEars)) {
