@@ -78,16 +78,15 @@ class BaseCommandScreen extends Screen {
   wheel(delta){this.completions?.wheel(delta);}
   onClose(){this.completions?.onClose();}
 
-  // drawScreen: title, "Console Command", the selector help and "Previous Output"
+  // AbstractCommandBlockEditScreen.render: title and "Console Command"; 1.13 dropped the selector help lines, so
+  // the command usage/suggestions draw from y 72 and only the previous-output label keeps their spacing
   _drawLabels(gui, outputGap) {
     const cx = this.width / 2;
     gui.textCentered(tr('advMode.setCommand'), cx, 20, 0xffffff, true);
-    gui.text(tr('advMode.command'), cx - 150, 40, 0xa0a0a0, true);
-    const lines = ['advMode.nearestPlayer', 'advMode.randomPlayer', 'advMode.allPlayers', 'advMode.allEntities', 'advMode.self'];
-    let y = 75;
-    lines.forEach((k, i) => gui.text(tr(k), cx - 140, y + i * 9, 0xa0a0a0, true));
-    if (this.outputField.text) gui.text(tr('advMode.previousOutput'), cx - 150, y + lines.length * 9 + outputGap, 0xa0a0a0, true);
+    gui.text(tr('advMode.command'), cx - 150 + 1, 40, 0xa0a0a0, true);
+    if (this.outputField.text) gui.text(tr('advMode.previousOutput'), cx - 150 + 1, 75 + 5 * 9 + outputGap, 0xa0a0a0, true);
   }
+
 }
 
 export class CommandBlockScreen extends BaseCommandScreen {
