@@ -1159,6 +1159,7 @@ export class Game {
     if (entityId === this.entityId) {
       this.ridingEntityId = vehicleId;
       this.player.ridingEntity = vehicleId >= 0 ? this.entities.get(vehicleId) : null;
+      if (vehicleId >= 0) this.player.pose = 'standing'; // Entity.startRiding: setPose(STANDING)
       this.player.ridingBoat = !!(this.player.ridingEntity && this.player.ridingEntity.kind === 'boat');
       if (vehicleId < 0) this._dropVehicle();
       if (vehicleId >= 0) this.hud.setActionBar(this.assets.translate('mount.onboard', [this.settings.keyName(this.settings.keys.sneak)]));
@@ -1955,6 +1956,8 @@ export class Game {
     const ctl = v ? this._vehicleController(v) : null;
     if (!ctl) this._dropVehicle();
     pl.rideTick(inp, rideImpulse, { canSprint: false, onGround: !!ctl?.body?.onGround });
+    // Player.tick: updatePlayerPose runs while riding too, so a glide that the server ends on mounting gives the standing eye height back
+    pl.updateSize(this.world);
     // LocalPlayer.tick: a passenger steering its vehicle reports its sprint state (sendIsSprintingIfNeeded)
     if (ctl && pl.sprinting !== this.lastReported.sprint) { this.send(C.entityAction(this.entityId, pl.sprinting ? 3 : 4)); this.lastReported.sprint = pl.sprinting; }
     if (v && v.kind === 'mob' && v.type === 100) {
