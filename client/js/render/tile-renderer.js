@@ -165,7 +165,7 @@ export class TileEntityRenderer {
       if (!s || s.nonAir === 0) continue;
       for (let i = 0; i < 4096; i++) {
         const id = s.blocks[i] >> 4;
-        if (id === 54 || id === 146 || id === 130 || id === 63 || id === 68 || id === 144 || id === 176 || id === 177 || id === 116 || id === 138 || id === 119 ||
+        if (id === 52 || id === 54 || id === 146 || id === 130 || id === 63 || id === 68 || id === 144 || id === 176 || id === 177 || id === 116 || id === 138 || id === 119 ||
           id === 26 || id === 209 || (id >= 219 && id <= 234)) { // + beds, end gateways, shulker boxes (1.12 block entities)
           const x = c.x * 16 + (i & 15), y = sy * 16 + (i >> 8), z = c.z * 16 + ((i >> 4) & 15);
           this._ensure(x, y, z, s.blocks[i]);
