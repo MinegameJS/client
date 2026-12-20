@@ -61,6 +61,7 @@ export class TileEntityRenderer {
   }
 
   _dispose(t) {
+    if (t.mob) this.game.entityRenderer.dropSpawnerMob(t);
     if (t.obj) { this.group.remove(t.obj); t.obj = null; }
     for (const m of t.ownMeshes || []) this.device.destroyMesh(m);
     t.ownMeshes = [];
@@ -99,6 +100,7 @@ export class TileEntityRenderer {
     else if (n === 'enchanting_table') type = 'book';
     else if (n === 'beacon') type = 'beacon';
     else if (n === 'end_portal') type = 'endportal';
+    else if (n === 'mob_spawner') type = 'spawner';
     if (!type) return null;
     t = { x, y, z, type, state, data: null, lid: 0, prevLid: 0, open: 0 };
     this.tiles.set(k, t);
@@ -129,7 +131,7 @@ export class TileEntityRenderer {
       if (!s || s.nonAir === 0) continue;
       for (let i = 0; i < 4096; i++) {
         const id = s.blocks[i] >> 4;
-        if (id === 54 || id === 146 || id === 130 || id === 63 || id === 68 || id === 144 || id === 176 || id === 177 || id === 116 || id === 138 || id === 119) {
+        if (id === 52 || id === 54 || id === 146 || id === 130 || id === 63 || id === 68 || id === 144 || id === 176 || id === 177 || id === 116 || id === 138 || id === 119) {
           const x = c.x * 16 + (i & 15), y = sy * 16 + (i >> 8), z = c.z * 16 + ((i >> 4) & 15);
           this._ensure(x, y, z, s.blocks[i]);
         }
@@ -160,15 +162,45 @@ export class TileEntityRenderer {
     const t = this._ensure(pos.x, pos.y, pos.z, st);
     if (!t) return;
     t.data = data;
+    if (t.type === 'spawner') { this._readSpawner(t, data); return; }
     if (t.type === 'sign' && data.Text1 !== undefined) {
       // Signs can also arrive as tile entity NBT
     }
     this._rebuild(t);
   }
 
+  // MobSpawnerBaseLogic.readFromNBT (client): EntityId names the mob (Minecart becomes MinecartRideable), delay and
+  // ranges; the spin carries over and the cached entity is rebuilt
+  _readSpawner(t, data) {
+    const s = t.spawner || (t.spawner = { rot: 0, prevRot: 0, delay: 20, minDelay: 200, range: 16, id: 'Pig' });
+    s.id = data.EntityId === 'Minecart' ? 'MinecartRideable' : String(data.EntityId ?? '');
+    s.delay = data.Delay | 0;
+    if (data.MinSpawnDelay !== undefined) s.minDelay = data.MinSpawnDelay | 0;
+    if (data.MaxNearbyEntities !== undefined) s.range = data.RequiredPlayerRange | 0;
+    s.cached = null; s.failed = null;
+  }
+
+  // MobSpawnerBaseLogic.updateSpawner, client side: only with a non-spectating player in range (otherwise nothing,
+  // prevMobRotation included, so the spin holds wherever it was); smoke and flame in the block, the delay counts
+  // down and the mob spins faster as it nears zero
+  _tickSpawner(t) {
+    const g = this.game, s = t.spawner, cx = t.x + 0.5, cy = t.y + 0.5, cz = t.z + 0.5, r2 = s.range * s.range;
+    const near = (x, y, z) => s.range < 0 || (x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2 < r2;
+    let active = g.gameMode !== 3 && near(g.player.x, g.player.y, g.player.z);
+    if (!active) for (const e of g.entities.all()) if (e.kind === 'player' && g.scoreboard?.players.get(e.uuid)?.gamemode !== 3 && near(e.x, e.y, e.z)) { active = true; break; }
+    if (!active) return;
+    const F = Math.fround, px = F(t.x + F(Math.random())), py = F(t.y + F(Math.random())), pz = F(t.z + F(Math.random()));
+    g.particles.smoke(px, py, pz, 0, 0, 0); g.particles.flame(px, py, pz, 0, 0, 0);
+    if (s.delay > 0) s.delay--;
+    s.prevRot = s.rot;
+    s.rot = (s.rot + F(1000 / F(s.delay + 200))) % 360;
+  }
+
   onBlockAction(p) {
     const b = blocks[p.blockId];
     if (!b) return;
+    // MobSpawnerBaseLogic.setDelayToMin(1) on the client: the spawner just spawned, the delay restarts at the minimum
+    if (b.name === 'mob_spawner' && p.byte1 === 1) { const t = this._get(p.location.x, p.location.y, p.location.z); if (t?.spawner) t.spawner.delay = t.spawner.minDelay; return; }
     if (b.name === 'chest' || b.name === 'trapped_chest' || b.name === 'ender_chest') {
       const t = this._ensure(p.location.x, p.location.y, p.location.z, this.game.world.getState(p.location.x, p.location.y, p.location.z));
       if (t && p.byte1 === 1) t.open = p.byte2;
@@ -178,6 +210,7 @@ export class TileEntityRenderer {
   tick() {
     this.ticks++;
     const g = this.game;
+    for (const t of this.tiles.values()) if (t.type === 'spawner' && t.spawner) this._tickSpawner(t);
     const beaconUpdate = (Number(g.world.worldAge) || this.ticks) % 80 === 0;
     for (const t of this.tiles.values()) {
       if (t.type === 'beacon' && beaconUpdate) this._updateBeacon(t);
@@ -559,11 +592,11 @@ export class TileEntityRenderer {
     const maxD = (g.settings.renderDistance * 16) ** 2;
     for (const t of this.tiles.values()) {
       const dx = t.x - camPos[0], dz = t.z - camPos[2];
-      if (dx * dx + dz * dz > Math.min(maxD, 64 * 64) && t.type !== 'beacon') { if (t.obj) t.obj.visible = false; continue; }
+      if (dx * dx + dz * dz > Math.min(maxD, 64 * 64) && t.type !== 'beacon') { if (t.obj) t.obj.visible = false; if (t.mob) t.mob.outer.visible = false; continue; }
       // Block entity culling: frustum + occlusion (beacon beams reach the sky, so only frustum-test their column)
       const top = t.type === 'beacon' ? 256 : t.y + 1.5;
       const seen = t.type === 'beacon' ? aabbInFrustum(g.renderer.frustum, t.x, t.y, t.z, t.x + 1, top, t.z + 1) : g.renderer.boxVisible(t.x - 0.25, t.y, t.z - 0.25, t.x + 1.25, top, t.z + 1.25);
-      if (!seen) { if (t.obj) t.obj.visible = false; continue; }
+      if (!seen) { if (t.obj) t.obj.visible = false; if (t.mob) t.mob.outer.visible = false; continue; }
       if (!t.built) this._build(t);
       if (!t.obj) continue;
       t.obj.visible = true;
@@ -600,6 +633,8 @@ export class TileEntityRenderer {
         P.flipRight.ry = f - f * 2 * f3; P.flipLeft.ry = f - f * 2 * f4;
         P.pagesRight.px = Math.sin(f); P.pagesLeft.px = Math.sin(f); P.flipRight.px = Math.sin(f); P.flipLeft.px = Math.sin(f);
         for (const p of Object.values(P)) p.sync();
+      } else if (t.type === 'spawner') {
+        g.entityRenderer.spawnerMob(t, partial);
       } else if (t.type === 'banner' && t.bannerSwing) {
         const time = Number(this.game.world.worldAge ?? this.ticks) + partial + t.x * 7 + t.y * 9 + t.z * 13;
         t.bannerSwing.rotation.x = bannerSwing(time);

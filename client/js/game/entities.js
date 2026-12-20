@@ -112,6 +112,18 @@ export class EntityManager {
   }
 
   spawnMob(p) {
+    this.add(this._mob(p));
+  }
+
+  // MobSpawnerBaseLogic.func_180612_a: the spawner's EntityId mob, built like a spawned one but never added to the
+  // world (no ticks, yaw/pitch 0). Only living mobs and armor stands; other entity types are not drawn in the cage here.
+  displayMob(name, id) {
+    const type = name === 'ArmorStand' ? 30 : Number(Object.keys(MOB_NAMES).find((k) => MOB_NAMES[k] === name));
+    if (!type) return null;
+    return this._mob({ entityId: id, type, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, headPitch: 0, velocity: { x: 0, y: 0, z: 0 }, metadata: [] });
+  }
+
+  _mob(p) {
     const e = this._base(p.entityId, p.x, p.y, p.z, p.yaw, p.pitch);
     e.kind = 'mob';
     e.type = p.type;
@@ -124,7 +136,7 @@ export class EntityManager {
     if (p.type === 30) { e.kind = 'armorstand'; e.typeName = 'ArmorStand'; e.width = 0.5; e.height = 1.975; e.eyeHeight = 1.975 * 0.85; }
     e.metadata = p.metadata;
     this._applyMeta(e);
-    this.add(e);
+    return e;
   }
 
   spawnObject(p) {
