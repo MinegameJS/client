@@ -56,6 +56,7 @@ export class World {
 
   // A new world (vanilla makes a new WorldClient on join and dimension change, with fresh WorldInfo: clear weather)
   clear() {
+    this.viewCenter = null; // a new ClientChunkCache storage starts centred on chunk 0, 0
     for (const c of this.chunks.values()) this.emit('chunkUnloaded', c);
     this.chunks.clear();
     this.lightColumns.clear();
