@@ -128,6 +128,8 @@ async function collectAssets(opts) {
   for(const name of jar.list('data/minecraft/recipes/'))if(name.endsWith('.json'))files.set('minecraft/recipes/'+name.slice('data/minecraft/recipes/'.length),jar.read(name));
   const icon = jar.read('pack.png');
   if (icon) files.set('pack.png', icon);
+  // Mappings and the server jar (whose bundled libraries the model code needs) come from Mojang; no Java is used.
+  await require('../lib/jvm/node').ensureInputs(path.join(ROOT, 'cache', 'port-' + mcassets.MC_VERSION), mcassets.MC_VERSION);
   // Extraction failures must stop the build rather than publish stale geometry.
   const models = assertCompleteModels(extractModels(jar));
   const {validateVisualRuntime}=await import('./port-1.14.4/validate-visual-runtime.mjs');
