@@ -485,6 +485,8 @@ export class Particles {
     return this.add(p);
   }
 
+  nautilus(x, y, z, mx, my, mz) { return this.oceanParticle('nautilus', x, y, z, mx, my, mz); }
+
   enchant(x, y, z, mx, my, mz) {
     const p = { x, y, z, mx, my, mz, tex: 225 + Math.floor(rand() * 26), collide: false };
     p.sx = x; p.sy = y; p.sz = z;
