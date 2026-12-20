@@ -20,7 +20,7 @@ const BINDINGS={
   'key.togglePerspective':'perspective',
   'minecraftjs.key.zoom':'zoom',
   'key.smoothCamera':'smoothCamera',
-  'key.swapHands':'swapHands',
+  'key.swapOffhand':'swapHands',
   'key.advancements':'advancements',
   'key.saveToolbarActivator':'saveToolbarActivator',
   'key.loadToolbarActivator':'loadToolbarActivator',
