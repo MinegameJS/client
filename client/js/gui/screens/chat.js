@@ -63,10 +63,11 @@ export class ChatScreen extends Screen {
       this.tabMouseX = mx; this.tabMouseY = my;
       const hoverRow = this._suggestionRow(mx, my);
       if (moved && hoverRow >= 0) { if(this.tabIndex!==hoverRow)this._selectTab(hoverRow); }
-      gui.rect(x, y, x + width, y + rows * 12, 0xd0000000);
+      const fill = this._fill(0xd0000000);
+      gui.rect(x, y, x + width, y + rows * 12, fill);
       if (this.tabOffset > 0 || this.tabOffset + rows < this.tabMatches.length) {
-        gui.rect(x, y - 1, x + width, y, 0xd0000000);
-        gui.rect(x, y + rows * 12, x + width, y + rows * 12 + 1, 0xd0000000);
+        gui.rect(x, y - 1, x + width, y, fill);
+        gui.rect(x, y + rows * 12, x + width, y + rows * 12 + 1, fill);
         for (let i = 0; i < width; i += 2) {
           if (this.tabOffset > 0) gui.rect(x + i, y - 1, x + i + 1, y, 0xffffffff);
           if (this.tabOffset + rows < this.tabMatches.length) gui.rect(x + i, y + rows * 12, x + i + 1, y + rows * 12 + 1, 0xffffffff);
@@ -78,9 +79,12 @@ export class ChatScreen extends Screen {
       }
       const applied = this.tabBase.slice(0, this.tabReplaceStart) + this._matchText(this.tabIndex) + this.tabBase.slice(this.tabReplaceEnd);
       if (this.input.cursor === this.input.text.length && applied.startsWith(this.input.text)) {
-        const textX = this.input.x + gui.font.width(this.input.text.slice(this.input.scroll));
-        const ghost = gui.font.trimToWidth(applied.slice(this.input.text.length), this.input.x + this.input.w - textX);
-        if (ghost) gui.text(ghost, textX, this.input.y, 0xff808080, true);
+        // EditBox draws its suggestion right after the visible text, from the same origin as the text: inset 4 and
+        // vertically centred in a bordered box (command blocks), at x/y for the borderless chat input
+        const inp = this.input, bordered = inp.drawBackground, ox = bordered ? inp.x + 4 : inp.x, oy = bordered ? inp.y + Math.trunc((inp.h - 8) / 2) : inp.y;
+        const textX = ox + gui.font.width(inp.text.slice(inp.scroll));
+        const ghost = gui.font.trimToWidth(applied.slice(inp.text.length), ox + (bordered ? inp.w - 8 : inp.w) - textX);
+        if (ghost) gui.text(ghost, textX, oy, 0xff808080, true);
       }
       if (hoverRow >= 0) {
         const tooltip = this.tabMatches[this.tabIndex].tooltip;
@@ -94,23 +98,36 @@ export class ChatScreen extends Screen {
         const message=g.assets.translate(error.key,error.args||[]),cursor=error.start;
         const context=(cursor>10?'...':'')+this.input.text.slice(Math.max(0,cursor-10),cursor)+g.assets.translate('command.context.here',[]);
         lines=[PROTOCOL_VERSION<735?message+' at position '+cursor+': '+context:g.assets.translate('command.context.parse_error',[message,cursor,context])];
-      }else if(!error&&usage?.lines.length){lines=usage.lines;const widest=Math.max(...lines.map(line=>gui.font.width(line)));x=Math.max(0,Math.min(this.input.x+gui.font.width(this.input.text.slice(this.input.scroll,Math.max(this.input.scroll,usage.start))),this.input.x+this.input.w-widest));width=widest;}
+      }else if(!error&&usage?.lines.length){lines=usage.lines;const widest=Math.max(...lines.map(line=>gui.font.width(line)));x=this.commandOnly?this._editX(gui,usage.start,widest):Math.max(0,Math.min(this.input.x+gui.font.width(this.input.text.slice(this.input.scroll,Math.max(this.input.scroll,usage.start))),this.input.x+this.input.w-widest));width=widest;}
       for(let i=0;i<lines.length;i++){
         const y=this.commandOnly?72+i*12:this.height-27-i*12;
-        gui.rect(x-1,y,x+width+1,y+12,PROTOCOL_VERSION<573?0xff000000:0xd0000000);gui.text(lines[i],x,y+2,error?0xffffffff:0xffaaaaaa,true);
+        gui.rect(x-1,y,x+width+1,y+12,this._fill(PROTOCOL_VERSION<573?0xff000000:0xd0000000));gui.text(lines[i],x,y+2,error?0xffffffff:0xffaaaaaa,true);
       }
     }
+  }
+
+  // The command block screen builds CommandSuggestions with 7 lines and fillColor Integer.MIN_VALUE (1.13/1.14: its
+  // own list with the same values); chat keeps 10 lines and its own colours.
+  _rowLimit() { return this.commandOnly ? 7 : 10; }
+  _fill(chat) { return this.commandOnly ? 0x80000000 : chat; }
+  // Mth.clamp(input.getScreenX(start), 0, input.getScreenX(0) + input.getInnerWidth() - width); getScreenX ignores the
+  // scroll, and the bordered box's inner width is w - 8. 1.13 GuiCommandBlockBase adds a space's width to both ends.
+  _editX(gui, start, width) {
+    const sp = PROTOCOL_VERSION <= 404 ? gui.font.width(' ') : 0, x0 = this.input.x + sp;
+    return Math.max(0, Math.min(x0 + gui.font.width(this.input.text.slice(0, Math.max(0, start))), x0 + this.input.w - 8 - width));
   }
 
   _matchText(index) { const m = this.tabMatches[index]; return typeof m === 'string' ? m : m.match; }
 
   _suggestionBox(gui) {
     // GuiChat.h / SuggestionsList: range-start anchor, 12px rows, 1px left inset.
-    const rows = Math.min(10, this.tabMatches.length);
+    const rows = Math.min(this._rowLimit(), this.tabMatches.length);
     const widest = Math.max(...this.tabMatches.map((_, i) => gui.font.width(this._matchText(i))));
     const anchor = this.input.x + gui.font.width(this.input.text.slice(this.input.scroll, Math.max(this.input.scroll, this.tabReplaceStart)));
+    // Command blocks: the list sits under the bordered edit box (y 72; 1.20.6 SuggestionsList: 72 - 1 for a bordered box)
+    if (this.commandOnly) return { x: this._editX(gui, this.tabReplaceStart, widest) - 1, y: PROTOCOL_VERSION >= 766 ? 71 : 72, width: widest + 1, rows };
     return { x: Math.floor(Math.max(0, Math.min(anchor, this.width - widest))) - 1,
-      y: this.commandOnly ? this.input.y + this.input.h + 2 : this.height - 15 - rows * 12, width: widest + 1, rows };
+      y: this.height - 15 - rows * 12, width: widest + 1, rows };
   }
 
   _suggestionRow(mx, my) {
@@ -121,7 +138,7 @@ export class ChatScreen extends Screen {
 
   _selectTab(index) {
     this.tabIndex = (index + this.tabMatches.length) % this.tabMatches.length;
-    const rows = Math.min(10, this.tabMatches.length);
+    const rows = Math.min(this._rowLimit(), this.tabMatches.length);
     if (this.tabIndex < this.tabOffset) this.tabOffset = this.tabIndex;
     if (this.tabIndex >= this.tabOffset + rows) this.tabOffset = this.tabIndex - rows + 1;
   }
