@@ -1,26 +1,38 @@
 // Debug line overlays: F3+B entity hitboxes (RenderManager.renderDebugBoundingBox) and F3+G chunk borders
 // (DebugRendererChunkBorder). The F3 direction axes at the crosshair are drawn by the HUD (GuiIngame, 1.12).
 import { FORMAT, colorParams } from '../gfx/device.js';
+import { getBlock } from '../world/blocks.js';
 
 const P_WHITE = colorParams(1, 1, 1, 1);
 const MAX_SEGS = 4096;
 
 class LineBatch {
-  constructor(device) {
+  constructor(device, maxSegs = MAX_SEGS) {
     this.device = device;
-    this.data = new Float32Array(MAX_SEGS * 2 * 9);
+    this.maxSegs = maxSegs;
+    this.data = new Float32Array(Math.min(maxSegs, MAX_SEGS) * 2 * 9);
     this.mesh = device.createMesh(FORMAT.color, new Float32Array(2 * 9), { dynamic: true });
     this.n = 0;
   }
   begin() { this.n = 0; }
-  line(x0, y0, z0, x1, y1, z1, r, g, b, a = 1) {
-    if (this.n >= MAX_SEGS) return;
+  line(x0, y0, z0, x1, y1, z1, r, g, b, a = 1) { this.line2(x0, y0, z0, r, g, b, a, x1, y1, z1, r, g, b, a); }
+  // a segment with a colour per end (POSITION_COLOR lines)
+  line2(x0, y0, z0, r0, g0, b0, a0, x1, y1, z1, r1, g1, b1, a1) {
+    if (this.n >= this.maxSegs) return;
+    if ((this.n + 1) * 18 > this.data.length) { const grown = new Float32Array(Math.min(this.maxSegs, this.data.length / 9) * 2 * 9); grown.set(this.data); this.data = grown; }
     const d = this.data;
     let o = this.n * 18;
-    d[o] = x0; d[o + 1] = y0; d[o + 2] = z0; d[o + 3] = 0; d[o + 4] = 0; d[o + 5] = r; d[o + 6] = g; d[o + 7] = b; d[o + 8] = a;
+    d[o] = x0; d[o + 1] = y0; d[o + 2] = z0; d[o + 3] = 0; d[o + 4] = 0; d[o + 5] = r0; d[o + 6] = g0; d[o + 7] = b0; d[o + 8] = a0;
     o += 9;
-    d[o] = x1; d[o + 1] = y1; d[o + 2] = z1; d[o + 3] = 0; d[o + 4] = 0; d[o + 5] = r; d[o + 6] = g; d[o + 7] = b; d[o + 8] = a;
+    d[o] = x1; d[o + 1] = y1; d[o + 2] = z1; d[o + 3] = 0; d[o + 4] = 0; d[o + 5] = r1; d[o + 6] = g1; d[o + 7] = b1; d[o + 8] = a1;
     this.n++;
+  }
+  // LevelRenderer.renderLineBox: the three edges leaving (x0, y0, z0) take (r, g2, b2) / (r2, g, b2) / (r2, g2, b), the rest (r, g, b)
+  lineBox(x0, y0, z0, x1, y1, z1, r, g, b, a, r2, g2, b2) {
+    this.line(x0, y0, z0, x1, y0, z0, r, g2, b2, a); this.line(x0, y0, z0, x0, y1, z0, r2, g, b2, a); this.line(x0, y0, z0, x0, y0, z1, r2, g2, b, a);
+    this.line(x1, y0, z0, x1, y1, z0, r, g, b, a); this.line(x1, y1, z0, x0, y1, z0, r, g, b, a); this.line(x0, y1, z0, x0, y1, z1, r, g, b, a);
+    this.line(x0, y1, z1, x0, y0, z1, r, g, b, a); this.line(x0, y0, z1, x1, y0, z1, r, g, b, a); this.line(x1, y0, z1, x1, y0, z0, r, g, b, a);
+    this.line(x0, y1, z1, x1, y1, z1, r, g, b, a); this.line(x1, y0, z1, x1, y1, z1, r, g, b, a); this.line(x1, y1, z0, x1, y1, z1, r, g, b, a);
   }
   // RenderGlobal.drawOutlinedBoundingBox
   box(x0, y0, z0, x1, y1, z1, r, g, b, a = 1) {
@@ -45,6 +57,11 @@ export class DebugLines {
     const draw = (d) => this.boxes.draw(d, { blend: 'alpha', depthWrite: false, cull: false });
     draw.order = 20; draw.profileName = 'debugLines';
     game.renderer.extraDraws.push(draw);
+    // StructureBlockRenderer lines
+    this.structures = new LineBatch(game.device, 1 << 19);
+    const drawStructures = (d) => this.structures.draw(d, { blend: 'alpha', depthWrite: true, cull: false });
+    drawStructures.order = 19; drawStructures.profileName = 'structureLines';
+    game.renderer.extraDraws.push(drawStructures);
   }
 
   update(partial) {
@@ -74,6 +91,54 @@ export class DebugLines {
       }
     }
     if (g.showChunkBorders) this._chunkBorders(partial);
+    this.structures.begin();
+    this._structureBlocks();
+  }
+
+  // StructureBlockRenderer: only for a player who can use command blocks or a spectator, within 96 blocks of the
+  // camera, only in SAVE or LOAD mode with a size of at least 1. The bounding box (SAVE, or LOAD with
+  // showBoundingBox) runs through the mirrored and rotated corners, tinted where it leaves the origin corner; SAVE with
+  // showAir adds a small box per air block (blue) and structure void, barrier (red) and light (yellow).
+  // WebGL lines are 1 px: native line widths are not reproduced.
+  _structureBlocks() {
+    const g = this.game, w = g.world, B = this.structures;
+    if (!g.canUseCommandBlock() && g.gameMode !== 3) return;
+    const [vx, vy, vz] = g.renderer.camPos;
+    for (const [k, s] of g.structureBlocks) {
+      const [tx, ty, tz] = k.split(',').map(Number);
+      if (getBlock(w.getState(tx, ty, tz))?.name !== 'structure_block') continue;
+      if ((tx + 0.5 - vx) ** 2 + (ty + 0.5 - vy) ** 2 + (tz + 0.5 - vz) ** 2 >= 9216) continue;
+      const sx = s.sizeX | 0, sy = s.sizeY | 0, sz = s.sizeZ | 0;
+      if (sx < 1 || sy < 1 || sz < 1) continue;
+      const mode = s.mode;
+      if (mode !== 'SAVE' && mode !== 'LOAD') continue;
+      const ox = s.posX | 0, oy = s.posY | 0, oz = s.posZ | 0;
+      const y0 = ty + oy - 0, y1 = y0 + sy + 0;
+      let mx = sx + 0, mz = sz + 0;
+      if (s.mirror === 'LEFT_RIGHT') mz = -mz; else if (s.mirror === 'FRONT_BACK') mx = -mx;
+      let x0, z0, x1, z1;
+      switch (s.rotation) {
+        case 'CLOCKWISE_90': x0 = tx + (mz < 0 ? ox - 0 : ox + 1); z0 = tz + (mx < 0 ? oz + 1 : oz - 0); x1 = x0 - mz; z1 = z0 + mx; break;
+        case 'CLOCKWISE_180': x0 = tx + (mx < 0 ? ox - 0 : ox + 1); z0 = tz + (mz < 0 ? oz - 0 : oz + 1); x1 = x0 - mx; z1 = z0 - mz; break;
+        case 'COUNTERCLOCKWISE_90': x0 = tx + (mz < 0 ? ox + 1 : ox - 0); z0 = tz + (mx < 0 ? oz - 0 : oz + 1); x1 = x0 + mz; z1 = z0 - mx; break;
+        default: x0 = tx + (mx < 0 ? ox + 1 : ox - 0); z0 = tz + (mz < 0 ? oz + 1 : oz - 0); x1 = x0 + mx; z1 = z0 + mz;
+      }
+      if (mode === 'SAVE' || s.showboundingbox) B.lineBox(x0, y0, z0, x1, y1, z1, 0.9, 0.9, 0.9, 1, 0.5, 0.5, 0.5);
+      if (mode === 'SAVE' && s.showair) {
+        const bx = tx + ox, by = ty + oy, bz = tz + oz;
+        for (let x = bx; x < bx + sx; x++) for (let y = by; y < by + sy; y++) for (let z = bz; z < bz + sz; z++) {
+          const b = getBlock(w.getState(x, y, z)), air = !!b?.isAir, voidBlock = b?.name === 'structure_void', barrier = b?.name === 'barrier', light = b?.name === 'light';
+          if (!air && !voidBlock && !barrier && !light) continue;
+          const e = air ? 0.05 : 0;
+          const ax = Math.fround(x - tx + 0.45) + tx - e, ay = Math.fround(y - ty + 0.45) + ty - e, az = Math.fround(z - tz + 0.45) + tz - e;
+          const cx = Math.fround(x - tx + 0.55) + tx + e, cy = Math.fround(y - ty + 0.55) + ty + e, cz = Math.fround(z - tz + 0.55) + tz + e;
+          if (air) B.lineBox(ax, ay, az, cx, cy, cz, 0.5, 0.5, 1, 1, 0.5, 0.5, 1);
+          else if (voidBlock) B.lineBox(ax, ay, az, cx, cy, cz, 1, 0.75, 0.75, 1, 1, 0.75, 0.75);
+          else if (barrier) B.lineBox(ax, ay, az, cx, cy, cz, 1, 0, 0, 1, 1, 0, 0);
+          else B.lineBox(ax, ay, az, cx, cy, cz, 1, 1, 0, 1, 1, 1, 0);
+        }
+      }
+    }
   }
 
   // DebugRendererChunkBorder: red lines at the neighbouring chunks' corners, yellow every 2 blocks along this chunk's
