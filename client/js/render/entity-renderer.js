@@ -1291,6 +1291,33 @@ export class EntityRenderer {
     if (v.shadow) v.shadow.visible = false; // the display entity's shadow lands around its own (unset) position, not here
   }
 
+  // VaultRenderer.renderItemInside: the display item at (0.5, 0.4, 0.5), turned by rotLerp(previousSpin, currentSpin),
+  // drawn like ItemEntityRenderer.renderMultipleFromCount (no bob or lift), lit with the vault's packed light
+  vaultItem(t, partial) {
+    const g = this.game, s = t.vault, it = s.item;
+    const key = it ? g.itemRenderer.iconKey(it) + ':' + it.count : null;
+    if (t.mob && (t.mob.key !== key || !this.visuals.has(t.mob.e.id))) this.dropSpawnerMob(t);
+    if (!key) return;
+    if (!t.mob) {
+      const e = { id: -3000 - (this.vaultIds = (this.vaultIds || 0) + 1), kind: 'item', item: it, ticks: 0, hoverStart: 0, x: t.x + 0.5, y: t.y + 0.4, z: t.z + 0.5, width: 0.25, height: 0.25 };
+      const v = this._build(e);
+      if (!v) return;
+      this.group.remove(v.root);
+      v.vault = true;
+      const outer = new Node(); outer.add(v.root); this.group.add(outer);
+      t.mob = { key, e, v, outer };
+    }
+    const { e, v, outer } = t.mob;
+    outer.visible = true; outer.position.set(t.x + 0.5, t.y + 0.4, t.z + 0.5);
+    v.root.visible = true; v.root.position.set(0, 0, 0);
+    let d = (s.spin - s.prevSpin) % 360; if (d >= 180) d -= 360; if (d < -180) d += 360;
+    v.vaultSpin = s.prevSpin + partial * d;
+    const sky = g.world.getSkyLight(t.x, t.y, t.z), blk = g.world.getBlockLight(t.x, t.y, t.z);
+    for (const m of v.materials) m.params.setLight(sky, blk);
+    this._renderItem(e, v, { x: 0, y: 0, z: 0 }, partial);
+    if (v.shadow) v.shadow.visible = false;
+  }
+
   dropSpawnerMob(t) {
     if (!t.mob) return;
     this.remove(t.mob.e);
@@ -1964,6 +1991,7 @@ export class EntityRenderer {
       const a0 = wrap(time - 1) * 40, a1 = wrap(time) * 40, rot = a0 + partial * wrap(a1 - a0);
       v.inner.scale.setScalar(s); v.inner.position.set(0, 0, 0); v.inner.rotation.set(0, rot * D2R, 0);
     } else {
+      if (v.vault) { v.inner.scale.setScalar(1); v.inner.position.set(0, 0, 0); v.inner.rotation.set(0, v.vaultSpin * D2R, 0); if (v.glintNode) this.glints.push(v.glintNode); return; }
       const bob = Math.sin(age / 10 + e.hoverStart) * 0.1 + 0.1;
       v.inner.position.set(0, bob + 0.25 * (v.groundScaleY || 1), 0);
       v.inner.rotation.set(0, (age / 20 + e.hoverStart), 0);

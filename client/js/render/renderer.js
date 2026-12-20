@@ -386,6 +386,7 @@ export class Renderer {
   // bobbing, which are GL ops issued before orientCamera)
   setCamera(x, y, z, yawDeg, pitchDeg, rollDeg, fov, pre = null, projectionWarp = null) {
     this.camPos = [x, y, z];
+    this.camYawDeg = yawDeg; this.camPitchDeg = pitchDeg; // Camera.getYRot/getXRot (block entity renderers)
     this.camYaw = yawDeg; this.camPitch = pitchDeg; // Camera.getYRot / getXRot (display billboards)
     this.fov = fov;
     this.aspect = platform().width / platform().height;

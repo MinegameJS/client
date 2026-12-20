@@ -410,7 +410,7 @@ export class ItemRenderer {
       const shell = new Part(32, 16).box(-3, -3, -3, 6, 6, 6);
       const node = shell.build();
       shell.setMaterial(mat('entity/conduit/base.png'));
-      node.scale.set(1 / 16, -1 / 16, -1 / 16);
+      node.scale.set(1 / 16, 1 / 16, 1 / 16); // renderAsItem -> ConduitRenderer: unflipped, unlike the chest/shield/trident models
       node.position.set(0.5, 0.5, 0.5);
       root.add(node);
       return root;
