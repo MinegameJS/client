@@ -36,7 +36,8 @@ const crypto = require('crypto');
 const { ZipFile } = require('../lib/zip');
 const {modelBundleStamp}=require('../lib/model-bundle-signature');
 const mcassets = require('../lib/mcassets');
-const {indexedClientAssets}=require('../lib/asset-layers');
+const { collectAssets: collectAssets_, buildBundles: buildBundles_, recipeBundle: recipeBundle_ } = require('../lib/asset-build');
+const PROFILE = require('../lib/asset-profile');
 const { extractModels, assertCompleteModels } = require('../lib/modelextract');
 
 const ROOT = path.join(__dirname, '..');
@@ -113,97 +114,43 @@ async function pool(items, n, fn) {
 // ---------------------------------------------------------------------------
 
 async function collectAssets(opts) {
-  const files = new Map();
   const jarPath = await mcassets.locateJar();
   console.log('Client jar:', jarPath);
   const jar = new ZipFile(jarPath);
-  const P = 'assets/minecraft/';
-  for (const name of jar.list(P)) {
-    if (name.startsWith(P + 'shaders/')) continue; // post-processing shaders are not used by this client
-    files.set('minecraft/' + name.slice(P.length), jar.read(name));
-  }
-  for(const name of jar.list('data/minecraft/recipes/'))if(name.endsWith('.json'))files.set('minecraft/recipes/'+name.slice('data/minecraft/recipes/'.length),jar.read(name));
-  const icon = jar.read('pack.png');
-  if (icon) files.set('pack.png', icon);
   // Mappings and the server jar (whose bundled libraries the model code needs) come from Mojang; no Java is used.
   await require('../lib/jvm/node').ensureInputs(path.join(ROOT, 'cache', 'port-' + mcassets.MC_VERSION), mcassets.MC_VERSION);
   // Extraction failures must stop the build rather than publish stale geometry.
   const models = assertCompleteModels(extractModels(jar));
   const {validateVisualRuntime}=await import('./port-1.14.4/validate-visual-runtime.mjs');
   console.log('Native visual validation:',JSON.stringify(validateVisualRuntime(jar,models)));
-  files.set('bundles/entity-models.json', Buffer.from(JSON.stringify(models)));
-  files.set('bundles/entity-models-source.json',Buffer.from(JSON.stringify(modelBundleStamp(jar.data,files.get('bundles/entity-models.json')))));
   console.log(`Entity models: ${Object.keys(models).length} from the jar`);
 
   const index = await mcassets.loadAssetIndex();
-  const meta = await index.read('pack.mcmeta');
-  const mcmeta = meta ? JSON.parse(meta.toString('utf8')) : {};
-  mcmeta.pack = { pack_format: mcassets.MC_VERSION === '1.18.2' ? 8 : mcassets.MC_VERSION === '1.17.1' ? 7 : mcassets.MC_VERSION === '1.16.5' ? 6 : 5, description: 'The default look and feel of Minecraft' };
-  files.set('pack.mcmeta', Buffer.from(JSON.stringify(mcmeta)));
-
-  const names = indexedClientAssets(index)
-    .filter((n) => !opts['no-music'] || !/^minecraft\/sounds\/(music|records)\//.test(n));
-  const sounds = names.filter((n) => n.startsWith('minecraft/sounds/'));
+  index.id = (await mcassets.getVersionJson()).assetIndex.id;
+  const names = Object.keys(index.objects).filter(PROFILE.indexFilter);
+  const sounds = names.filter((n) => n.startsWith('minecraft/sounds/') && (!opts['no-music'] || !/^minecraft\/sounds\/(music|records)\//.test(n)));
   const enc = new AudioEncoder(opts);
   console.log(`Sounds: ${sounds.length} files (${enc.codec === 'copy' ? 'original' : enc.codec + ` ${enc.sfxKbps}k mono / ${enc.musicKbps}k stereo music`})`);
-  let done = 0, before = 0, after = 0;
-  await pool(names, Math.min(8, Math.max(2, os.cpus().length)), async (name) => {
-    try {
-      let buf = await index.read(name);
-      if (name.startsWith('minecraft/sounds/') && name.endsWith('.ogg')) {
-        before += buf.length;
-        buf = await enc.encode(name.slice('minecraft/sounds/'.length), buf);
-        after += buf.length;
-        if (++done % 100 === 0) process.stdout.write(`  ${done}/${sounds.length}\r`);
-      }
-      files.set(name, buf);
-    } catch (error) { throw new Error(`Asset ${name}: ${error.message || String(error)}`, {cause:error}); }
+  let before = 0, after = 0;
+  const profile = opts['no-music'] ? { ...PROFILE, indexFilter: (n) => PROFILE.indexFilter(n) && !/^minecraft\/sounds\/(music|records)\//.test(n) } : PROFILE;
+  const files = await collectAssets_({
+    profile, jar, index, entityModels: models,
+    entityModelStamp: (bytes) => modelBundleStamp(jar.data, Buffer.from(bytes)),
+    jarSha1: crypto.createHash('sha1').update(fs.readFileSync(jarPath)).digest('hex'),
+    concurrency: Math.min(8, Math.max(2, os.cpus().length)),
+    encodeSound: async (name, buf) => { before += buf.length; const out = await enc.encode(name, Buffer.from(buf)); after += out.length; return out; },
+    onProgress: (done) => { if (done % 100 === 0) process.stdout.write(`  ${done}/${names.length}\r`); },
   });
   console.log(`  audio ${(before / 1048576).toFixed(1)} MB -> ${(after / 1048576).toFixed(1)} MB`);
-  const metadata=await mcassets.getVersionJson();
-  files.set('asset-manifest.json',Buffer.from(JSON.stringify({layoutVersion:4,minecraftVersion:mcassets.MC_VERSION,clientJarSha1:crypto.createHash('sha1').update(fs.readFileSync(jarPath)).digest('hex'),assetIndex:metadata.assetIndex.id})));
+  for (const [k, v] of files) if (!Buffer.isBuffer(v)) files.set(k, Buffer.from(v.buffer, v.byteOffset, v.length));
   return files;
 }
 
-// CraftingManager recipe ids (1.12): 11 built-in recipes, then the jar's recipes/*.json in the order the zip
-// filesystem walks them: the reverse of the jar's entry order (checked against servers on Java 8 and Java 25,
-// all 432 recipes). The list keeps that order: id = 11 + index.
-function recipeBundle(files) {
-  const list = [];
-  for (const [name, buf] of files) {
-    const m = name.match(/^minecraft\/recipes\/(.+)\.json$/);
-    if (m) list.push({ name: m[1], ...JSON.parse(buf.toString('utf8')) });
-  }
-  return Buffer.from(JSON.stringify(list.reverse()));
-}
-
-// Block models + blockstates in one JSON, block/item textures in one binary container
-// (u32 headerLength, JSON header { files: [[name, offset, length]], mcmeta }, then the PNG bytes)
+const recipeBundle = (files) => Buffer.from(recipeBundle_(files));
 function buildBundles(files) {
-  const dec = (b) => JSON.parse(b.toString('utf8'));
-  const models = { blockstates: {}, models: {} };
-  const tex = [], blobs = [], mcmeta = {};
-  let offset = 0;
-  for (const [name, buf] of files) {
-    if (name.startsWith('minecraft/blockstates/') && name.endsWith('.json')) models.blockstates[name.slice(22, -5)] = dec(buf);
-    else if (name.startsWith('minecraft/models/') && name.endsWith('.json')) models.models[name.slice(17, -5)] = dec(buf);
-    else if (/^minecraft\/textures\/(block|item)\//.test(name)) {
-      const rel = name.slice('minecraft/textures/'.length);
-      if (name.endsWith('.png')) { tex.push([rel.slice(0, -4), offset, buf.length]); blobs.push(buf); offset += buf.length; }
-      else if (name.endsWith('.png.mcmeta')) { try { mcmeta[rel.slice(0, -11)] = dec(buf); } catch (e) { /* skip */ } }
-    }
-  }
-  const header = Buffer.from(JSON.stringify({ files: tex, mcmeta }));
-  const len = Buffer.alloc(4);
-  len.writeUInt32LE(header.length);
-  return {
-    'bundles/recipes.json': recipeBundle(files),
-    // every .mcmeta in the vanilla assets: the folder source only requests these (no 404 per texture)
-    'bundles/mcmeta-index.json':Buffer.from(JSON.stringify([...files].map(([n])=>n).filter(n=>n.endsWith('.mcmeta')&&n!=='pack.mcmeta'))),
-    'bundles/texture-index.json':Buffer.from(JSON.stringify([...files].filter(([n])=>n.startsWith('minecraft/textures/')&&n.endsWith('.png')).map(([n,b])=>[n.slice(19),b.readUInt32BE(16),b.readUInt32BE(20)]))),
-    'bundles/models.json': Buffer.from(JSON.stringify(models)),
-    'bundles/textures.bin': Buffer.concat([len, header, ...blobs]),
-  };
+  const out = buildBundles_(files, PROFILE);
+  for (const k of Object.keys(out)) out[k] = Buffer.from(out[k].buffer, out[k].byteOffset, out[k].length);
+  return out;
 }
 
 function writeFolder(dir, files) {
