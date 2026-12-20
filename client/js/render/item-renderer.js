@@ -1,3 +1,4 @@
+import{buildPot760,potShards760}from'./decorated-pot-1.19.4.js';
 import{bundleBar,bundleContentWeight}from'../game/bundle.js';
 import {DEFAULT_SKIN} from './default-skins.js';
 import {blocksByName} from '../world/blocks.js';
@@ -178,6 +179,9 @@ export class ItemRenderer {
       k += ':' + JSON.stringify((tag && tag.BlockEntityTag) || null);
     }
     if(name==='player_head')k+=':'+JSON.stringify(this.game.items.nbt(item)?.SkullOwner||null);
+    // BlockEntityWithoutLevelRenderer reuses one DecoratedPotBlockEntity and setFromItem loads only a present
+    // BlockEntityTag, so a plain pot item shows the shards of the last decorated pot item drawn.
+    if(name==='decorated_pot'){const bet=this.game.items.nbt(item)?.BlockEntityTag;if(bet)this._potShards=potShards760(this._potShards,bet);k+=':'+JSON.stringify(potShards760(this._potShards,null));}
     return k;
   }
 
@@ -340,6 +344,7 @@ export class ItemRenderer {
     const name = m.itemName || m.name;
     const root = new Node();
     const mat = (tex) => entityMaterial(tex, { alphaTest: 0.1, fullBright: gui, guiLighting: gui });
+    if(name==='decorated_pot'){const bet=this.game.items.nbt(item)?.BlockEntityTag;if(bet)this._potShards=potShards760(this._potShards,bet);root.add(buildPot760(potShards760(this._potShards,null),'north',mat).root);return root;}
     if (name === 'chest' || name === 'trapped_chest' || name === 'ender_chest') {
       const tex = name === 'ender_chest' ? 'entity/chest/ender.png' : name === 'trapped_chest' ? 'entity/chest/trapped.png' : 'entity/chest/normal.png';
       const { lid, below, knob } = blockModel('chest', ['lid', 'below', 'knob']); // ModelChest
@@ -426,7 +431,7 @@ export class ItemRenderer {
       const shell = new Part(32, 16).box(-3, -3, -3, 6, 6, 6);
       const node = shell.build();
       shell.setMaterial(mat('entity/conduit/base.png'));
-      node.scale.set(1 / 16, -1 / 16, -1 / 16);
+      node.scale.set(1 / 16, 1 / 16, 1 / 16); // renderAsItem -> ConduitRenderer: unflipped, unlike the chest/shield/trident models
       node.position.set(0.5, 0.5, 0.5);
       root.add(node);
       return root;

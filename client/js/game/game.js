@@ -133,7 +133,7 @@ function attributeValue(prop) {
 // SPacketUpdateTileEntity action per block entity id (signs are handled by applyBlockEntity)
 const BLOCK_ENTITY_ACTIONS = {
   mob_spawner: 1, command_block: 2, beacon: 3, skull: 4, flower_pot: 5, banner: 6, structure_block: 7, end_gateway: 8,
-  shulker_box: 10, bed: 11, jigsaw:12, campfire:13, beehive:14, bee_nest:14,
+  shulker_box: 10, bed: 11, jigsaw:12, campfire:13, beehive:14, bee_nest:14, conduit:'conduit', decorated_pot:'decorated_pot', suspicious_sand:'suspicious_sand',
 };
 
 const TICK_MS = 50;
@@ -840,7 +840,16 @@ export class Game {
 
   on_simulation_distance(p) { this.serverSimulationDistance=p.distance; }
 
-  on_update_view_distance(p) { this.serverViewDistance=p.viewDistance; }
+  // ClientChunkCache.updateViewRadius / updateViewCenter: the storage keeps max(2, radius) + 3 chunks around the center
+  on_update_view_distance(p) { this.serverViewDistance=p.viewDistance; this._dropChunksOutOfRange(); }
+  on_update_view_position(p) { this.serverChunkCenter={x:p.chunkX,z:p.chunkZ}; this.world.viewCenter = { x: p.chunkX, z: p.chunkZ }; this._dropChunksOutOfRange(); }
+  _chunkInRange(x, z) {
+    const r = Math.max(2, this.serverViewDistance | 0) + 3, c = this.world.viewCenter || { x: 0, z: 0 };
+    return Math.abs(x - c.x) <= r && Math.abs(z - c.z) <= r;
+  }
+  _dropChunksOutOfRange() {
+    for (const c of [...this.world.chunks.values()]) if (!this._chunkInRange(c.x, c.z)) { this.world.unloadChunk(c.x, c.z); this.tileRenderer?.unloadChunk?.(c.x, c.z); }
+  }
 
   on_chat_suggestions(p) {
     const entries=this.customChatCompletions??=new Set();
@@ -1209,6 +1218,8 @@ export class Game {
   }
 
   on_map_chunk(p) {
+    // ClientChunkCache.replaceWithPacketData: "Ignoring chunk since it's not in the view range"
+    if (!this._chunkInRange(p.x, p.z)) { console.warn('Ignoring chunk since it\'s not in the view range: ' + p.x + ', ' + p.z); return; }
     this.world.loadChunk762(p);
     for (const nbt of p.blockEntities) this.applyBlockEntity(nbt);
   }

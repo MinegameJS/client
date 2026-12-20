@@ -4,7 +4,9 @@ import {initBlocks} from '../client/js/world/blocks.js';import {biomeInfo,initBi
 import {Writer758} from '../client/js/net/protocol-1.18.2.js';import {nbt} from '../client/js/net/nbt.js';
 const json=name=>JSON.parse(readFileSync(new URL('../client/data/'+name+'.json',import.meta.url)));initBlocks(json('blocks'),json('blockCollisionShapes'));initBiomes(json('biomes'),null,null);
 function codec(key,count){return nbt.compound({[key]:nbt.compound({type:nbt.string(key),value:nbt.list(10,Array.from({length:count},(_,id)=>({id:nbt.int(id),name:nbt.string(id===44?'minecraft:plains':'test:biome_'+id),element:nbt.compound({temperature:{t:5,v:0.5},downfall:{t:5,v:0.4},effects:nbt.compound({water_color:nbt.int(0x123456)})})})))})});}
-function scene(){return{world:new World(),player:new LocalPlayer(),settings:{renderDistance:2},assets:{language:'en_us'},interaction:{predictedBlocks:new Map(),predictedDoors:new Map()},entities:{clear(){}},tileRenderer:{clear(){}},pistons:{clear(){}},_resetMeshing(){},sendSettings(){},send(){},applyGameMode:Game.prototype.applyGameMode,screens:{current:null}};}
+// The server sends set_chunk_cache_center before chunks; ClientChunkCache ignores chunks outside that view range.
+const chunk=(g,p)=>{Game.prototype.on_update_view_position.call(g,{chunkX:p.x,chunkZ:p.z});return Game.prototype.on_map_chunk.call(g,p);};
+function scene(){return{_chunkInRange:Game.prototype._chunkInRange,_dropChunksOutOfRange:Game.prototype._dropChunksOutOfRange,world:new World(),player:new LocalPlayer(),settings:{renderDistance:2},assets:{language:'en_us'},interaction:{predictedBlocks:new Map(),predictedDoors:new Map()},entities:{clear(){}},tileRenderer:{clear(){}},pistons:{clear(){}},_resetMeshing(){},sendSettings(){},send(){},applyGameMode:Game.prototype.applyGameMode,screens:{current:null}};}
 function join(g,key,count,minY,height){Game.prototype.on_login.call(g,{entityId:1,gameMode:0,dimension:0,worldName:'minecraft:overworld',dimensionData:{min_y:minY,height,has_skylight:1},dimensionCodec:codec(key,count),viewDistance:2,simulationDistance:2});}
 function terrain(direct=false){const w=new Writer758();for(let y=0;y<24;y++){
  w.u16(4096).u8(0).varint(1).varint(0);
@@ -15,7 +17,7 @@ test('repeated login replaces 174-entry hub registry with 69-entry unqualified b
  for(const key of ['minecraft:worldgen/biome','worldgen/biome',':worldgen/biome'])for(const direct of [false,true]){
   const g=scene();join(g,'minecraft:worldgen/biome',174,0,256);assert.equal(g.world.biomeRegistrySize,174);
   join(g,key,69,-64,384);assert.equal(g.world.biomeRegistrySize,69);assert.equal(g.world.sectionCount,24);assert.equal(g.world.minY,-64);
-  Game.prototype.on_map_chunk.call(g,terrain(direct));assert.equal(g.world.chunks.size,1);assert.equal(g.world.getState(48,-64,-144),1);
+  chunk(g,terrain(direct));assert.equal(g.world.chunks.size,1);assert.equal(g.world.getState(48,-64,-144),1);
   const biomes=g.world.getChunk(3,-9).biomes;assert.equal(biomes[64],44);if(direct)assert.equal(biomes[63],63);else assert.equal(biomes[0],44);
   assert.equal(biomeInfo(44).name,'plains');assert.equal(biomeInfo(44).waterColor,0x123456);
  }
@@ -23,5 +25,5 @@ test('repeated login replaces 174-entry hub registry with 69-entry unqualified b
 });
 test('unknown biome IDs still reject the whole chunk before changing terrain',()=>{
  const g=scene();join(g,'worldgen/biome',1,-64,384);assert.equal(g.world.biomeRegistrySize,1);
- assert.throws(()=>Game.prototype.on_map_chunk.call(g,terrain()),/biomes id 44, registry size 1/);assert.equal(g.world.chunks.size,0);setServerBiomes(null);
+ assert.throws(()=>chunk(g,terrain()),/biomes id 44, registry size 1/);assert.equal(g.world.chunks.size,0);setServerBiomes(null);
 });

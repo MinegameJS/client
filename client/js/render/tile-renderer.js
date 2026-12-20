@@ -1,3 +1,6 @@
+import { boxesMesh as conduitBoxes } from './boxmodel.js';
+import { mat4 as conduitMat4 } from '../gfx/math.js';
+import { getFluidState as conduitFluid } from '../world/fluids.js';
 import { DEFAULT_TAGS } from '../game/default-tags.js';
 import{signTextItems}from'./sign-text-layout.js';
 import{buildSignFrame}from'./sign-model.js';
@@ -13,7 +16,7 @@ import { Part, entityMaterial, entityMesh } from './boxmodel.js';
 import { blockModel } from './entity-models.js';
 import { buildTextMeshes, destroyTextMeshes } from './text-mesh.js';
 import { blocks, blocksByName, getBlock, getStateProperties, findState } from '../world/blocks.js';
-import { colorParams, FORMAT } from '../gfx/device.js';
+import { colorParams, FORMAT, EntityParams } from '../gfx/device.js';
 import { D2R, aabbInFrustum } from '../gfx/math.js';
 import { Node, material } from '../gfx/scene.js';
 import { resolveState } from '../world/blockstates.js';
@@ -21,6 +24,7 @@ import { Pistons } from '../game/pistons.js';
 import {isSign,isHangingSign,signWood,glowingSignStyle} from '../game/signs-1.14.4.js';
 import {chatToLegacy} from '../gui/chat.js';
 import {applyTransform} from './item-renderer.js';
+import{buildPot760,potShards760,brushTranslation760}from'./decorated-pot-1.19.4.js';
 const FLOWER_POT = {
   'minecraft:red_flower': ['rose', 'blue_orchid', 'allium', 'houstonia', 'red_tulip', 'orange_tulip', 'white_tulip', 'pink_tulip', 'oxeye_daisy'],
   'minecraft:yellow_flower': ['dandelion'],
@@ -31,6 +35,11 @@ const FLOWER_POT = {
 const FLOWER_POT_IDS = { 38: 'minecraft:red_flower', 37: 'minecraft:yellow_flower', 6: 'minecraft:sapling', 40: 'minecraft:red_mushroom', 39: 'minecraft:brown_mushroom', 32: 'minecraft:deadbush', 31: 'minecraft:tallgrass', 81: 'minecraft:cactus' };
 
 const key = (x, y, z) => x + ',' + y + ',' + z;
+// Built-in item objects clone geometry but share cached materials. Tile-local
+// lighting must not change a GUI icon, a held item, or another item instance.
+function privateItemMaterials(node){
+  const copies=new Map();node.traverse(n=>{for(const d of n.drawables){const source=d.mat;if(source?.pipeline!=='entity')continue;if(!copies.has(source)){const params=new EntityParams();params.p.set(source.params?.p||source.params);copies.set(source,{...source,params});}d.mat=copies.get(source);}});return [...copies.values()];
+}
 // Skull identity moved from tile NBT into the block registry in 1.13.
 const SKULL_TYPES = new Map(['skeleton_skull', 'wither_skeleton_skull', 'zombie_head', 'player_head', 'creeper_head', 'dragon_head', 'piglin_head']
   .map((name, type) => [name, type]));
@@ -132,6 +141,7 @@ export class TileEntityRenderer {
     else if (isSign(n)) type = 'sign';
     else if (skullType(n) !== undefined) type = 'skull';
     else if (n === 'spawner') type = 'spawner';
+    else if (n === 'conduit') type = 'conduit';
     else if (n.endsWith('_banner') || n.endsWith('_wall_banner')) type = 'banner';
     else if (n === 'enchanting_table') type = 'book';
     else if (n === 'bell') type = 'bell';
@@ -141,6 +151,8 @@ export class TileEntityRenderer {
     else if (n === 'end_portal' || n === 'end_gateway') type = 'endportal';
     else if (n.endsWith('_bed')) type = 'bed';
     else if (isShulkerBox(n)) type = 'shulker';
+    else if(n==='decorated_pot')type='decorated_pot';
+    else if(n==='suspicious_sand')type='brushable';
     if (!type) return null;
     t = { x, y, z, type, state, data: null, lid: 0, prevLid: 0, open: 0 };
     this.tiles.set(k, t);
@@ -150,7 +162,7 @@ export class TileEntityRenderer {
   // Use the live model (including lid/cloth transforms) for the damage pass.
   breakingModel(pos,state) {
     let t=this._ensure(pos.x,pos.y,pos.z,state);
-    if(!t||!['chest','sign','skull','banner','bed','shulker','bell'].includes(t.type))return null;
+    if(!t||!['chest','sign','skull','banner','bed','shulker','bell','decorated_pot'].includes(t.type))return null;
     if(!t.built)this._build(t);
     if(t.type==='chest'&&t.secondary){
       const current=this.game.world.getBlockDef(pos.x,pos.y,pos.z).id;
@@ -171,10 +183,10 @@ export class TileEntityRenderer {
       if (!s || s.nonAir === 0) continue;
        for (let i = 0; i < 4096; i++) {
          const state = s.blocks[i], name = getBlock(state).name;
-         if (name === 'chest' || name === 'trapped_chest' || name === 'ender_chest' || isSign(name) || (name === 'campfire'||name==='soul_campfire') || name === 'lectern' ||
+         if (name === 'spawner' || name === 'conduit' || name === 'chest' || name === 'trapped_chest' || name === 'ender_chest' || isSign(name) || (name === 'campfire'||name==='soul_campfire') || name === 'lectern' ||
             name.endsWith('_bed') || name.endsWith('_banner') || name.endsWith('_wall_banner') || skullType(name) !== undefined ||
             name === 'flower_pot' || name === 'end_portal' || name === 'end_gateway' || isShulkerBox(name) ||
-           name === 'enchanting_table' || name === 'beacon' || name === 'bell') {
+           name === 'enchanting_table' || name === 'beacon' || name === 'bell' || name==='decorated_pot' || name==='suspicious_sand') {
            const x = c.x * 16 + (i & 15), y = sy * 16 + (i >> 8), z = c.z * 16 + ((i >> 4) & 15);
            this._ensure(x, y, z, state);
          }
@@ -193,7 +205,7 @@ export class TileEntityRenderer {
     const st = w.getState(pos.x, pos.y, pos.z);
     if (!data) return;
     // Flower pot contents -> mesher property override
-    if (getBlock(st).name === 'flower_pot' || action === 5) {
+    if (getBlock(st).name === 'flower_pot') { // 1.12 TileEntityFlowerPot only; 1.13+ action 5 is the conduit (ConduitBlockEntity.getUpdatePacket)
       let item = data.Item;
       if (typeof item === 'number') item = FLOWER_POT_IDS[item];
       const list = item ? FLOWER_POT[item] : null;
@@ -204,8 +216,10 @@ export class TileEntityRenderer {
     }
     const t = this._ensure(pos.x, pos.y, pos.z, st);
     if (!t) return;
+    if(t.type==='decorated_pot')t.shards=potShards760(t.shards,data);
     t.data = data;
     if (t.type === 'spawner') { this._readSpawner(t, data); return; }
+    if (t.type === 'conduit') { this._readConduit(t, data); return; }
     if(nbt)t.nbt=nbt;
     if (t.type === 'sign' && data.Text1 !== undefined) {
       t.lines = [1,2,3,4].map(n=>chatToLegacy(data['Text'+n]||''));
@@ -249,6 +263,95 @@ export class TileEntityRenderer {
     s.rot = (s.rot + Math.fround(1000 / Math.fround(s.delay + 200))) % 360;
   }
 
+  _conduit(t) { return t.conduit || (t.conduit = { ticks: 0, rot: 0, active: false, hunting: false, frame: [], targetUuid: null, target: null }); }
+
+  // ConduitBlockEntity.load: the destroy target's UUID (Target int array)
+  _readConduit(t, data) {
+    const c = this._conduit(t);
+    const a = data.Target; c.targetUuid = a && a.length === 4 ? [...a].map((n) => (n >>> 0).toString(16).padStart(8, '0')).join('').replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-') : null;
+  }
+
+  // ConduitBlockEntity client tick: every 40 game ticks the 3x3x3 must be water and the frame (prismarine, prismarine
+  // bricks, sea lantern, dark prismarine on the 5x5x5 crosses) counted: 16+ active, 42+ hunting (open eye). Particles
+  // run every tick from whatever frame was last counted, active or not; the spin only advances while active.
+  _tickConduit(t) {
+    const g = this.game, w = g.world, c = this._conduit(t);
+    c.ticks++;
+    if (Number(w.worldAge) % 40 === 0) {
+      c.frame.length = 0;
+      let water = true;
+      for (let x = -1; x <= 1 && water; x++) for (let y = -1; y <= 1 && water; y++) for (let z = -1; z <= 1 && water; z++) if (!conduitFluid(w.getState(t.x + x, t.y + y, t.z + z))?.isWater) water = false;
+      if (water) {
+        for (let x = -2; x <= 2; x++) for (let y = -2; y <= 2; y++) for (let z = -2; z <= 2; z++) {
+          const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
+          if ((ax <= 1 && ay <= 1 && az <= 1) || ((x !== 0 || (ay !== 2 && az !== 2)) && (y !== 0 || (ax !== 2 && az !== 2)) && (z !== 0 || (ax !== 2 && ay !== 2)))) continue;
+          const n = getBlock(w.getState(t.x + x, t.y + y, t.z + z))?.name;
+          if (n === 'prismarine' || n === 'prismarine_bricks' || n === 'sea_lantern' || n === 'dark_prismarine') c.frame.push([x, y, z]);
+        }
+      }
+      c.active = c.frame.length >= 16;
+      c.hunting = c.frame.length >= 42;
+    }
+    // updateClientTarget: the entity with that UUID inside the block's box grown by 8
+    if (!c.targetUuid) c.target = null;
+    else if (!c.target || !this._conduitIs(c, c.target)) {
+      c.target = null;
+      for (const e of g.entities.all()) {
+        const hw = (e.width || 0) / 2;
+        if (e.x + hw > t.x - 8 && e.x - hw < t.x + 9 && e.y + (e.height || 0) > t.y - 8 && e.y < t.y + 9 && e.z + hw > t.z - 8 && e.z - hw < t.z + 9 && this._conduitIs(c, e)) { c.target = e; break; }
+      }
+      if (!c.target) c.targetUuid = null;
+    }
+    const s = Math.sin((c.ticks + 35) * 0.1) / 2 + 0.5, f = (s * s + s) * 0.3;
+    const ox = (t.x + 0.5), oy = (t.y + 1.5 + f), oz = (t.z + 0.5);
+    for (const [x, y, z] of c.frame) {
+      if (Math.floor(Math.random() * 50) !== 0) continue;
+      g.particles.nautilus(ox, oy, oz, -0.5 + Math.random() + x, -2 + Math.random() + y, -0.5 + Math.random() + z);
+    }
+    if (c.target) {
+      const e = c.target, ew = e.width || 0, eh = e.height || 0;
+      g.particles.nautilus(e.x, e.y + (e.eyeHeight ?? eh * 0.85), e.z, (-0.5 + Math.random()) * (3 + ew), -1 + Math.random() * eh, (-0.5 + Math.random()) * (3 + ew));
+    }
+    if (c.active) c.rot += 1;
+  }
+
+  _conduitIs(c, e) { const match = (e) => e.uuid === c.targetUuid; return match(e); }
+
+  // ConduitRenderer: inactive, the shell turned by getActiveRotation(0) taken as degrees; active, the cage bobbing and
+  // spinning about (0.5, 1, 0.5), two wind layers (horizontal / vertical / sideways every 66 ticks) and the eye facing
+  // the camera, all lit with the conduit's packed light
+  _frameConduit(t, partial) {
+    const g = this.game, c = this._conduit(t), P = t.conduitParts, M = conduitMat4;
+    const sky = g.world.getSkyLight(t.x, t.y, t.z), blk = g.world.getBlockLight(t.x, t.y, t.z);
+    for (const m of Object.values(P.mats)) m.params.setLight(sky, blk);
+    const time = c.ticks + partial, px = 1 / 16;
+    P.shell.visible = !c.active;
+    P.cage.visible = P.wind1.visible = P.wind2.visible = P.eye.visible = c.active;
+    if (!c.active) {
+      const m = M.identity(P.shell.matrix);
+      M.translate(m, m, 0.5, 0.5, 0.5); M.rotateY(m, m, Math.fround(c.rot * -0.0375) * D2R); M.scale(m, m, px, px, px);
+      return;
+    }
+    const spin = Math.fround(Math.fround((c.rot + partial) * -0.0375) * 57.295776);
+    let b = Math.sin(time * 0.1) / 2 + 0.5; b = b * b + b;
+    let m = M.identity(P.cage.matrix);
+    M.translate(m, m, 0.5, 0.3 + b * 0.2, 0.5); M.rotate(m, m, spin * D2R, 0.5, 1, 0.5); M.scale(m, m, px, px, px);
+    const mode = Math.floor(c.ticks / 66) % 3, frame = Math.floor(this.ticks / 3) % 22;
+    const windMat = mode === 1 ? P.mats.windVertical : P.mats.wind;
+    for (const n of [P.wind1, P.wind2]) { n.drawables[0].mesh = P.wind[frame]; n.drawables[0].mat = windMat; }
+    m = M.identity(P.wind1.matrix); M.translate(m, m, 0.5, 0.5, 0.5);
+    if (mode === 1) M.rotateX(m, m, Math.PI / 2); else if (mode === 2) M.rotateZ(m, m, Math.PI / 2);
+    M.scale(m, m, px, px, px);
+    m = M.identity(P.wind2.matrix); M.translate(m, m, 0.5, 0.5, 0.5); M.scale(m, m, 0.875, 0.875, 0.875);
+    M.rotateX(m, m, Math.PI); M.rotateZ(m, m, Math.PI); M.scale(m, m, px, px, px);
+    const yaw = g.renderer.camYawDeg ?? 0, pitch = g.renderer.camPitchDeg ?? 0;
+    P.eye.drawables[0].mat = c.hunting ? P.mats.openEye : P.mats.closedEye;
+    m = M.identity(P.eye.matrix);
+    M.translate(m, m, 0.5, 0.3 + b * 0.2, 0.5); M.scale(m, m, 0.5, 0.5, 0.5);
+    M.rotateY(m, m, -yaw * D2R); M.rotateX(m, m, pitch * D2R); M.rotateZ(m, m, Math.PI);
+    M.scale(m, m, 1 / 12, 1 / 12, 1 / 12);
+  }
+
   onBlockAction(p) {
     const b = blocks[p.blockId];
     if (!b) return;
@@ -272,7 +375,7 @@ export class TileEntityRenderer {
   tick() {
     this.ticks++;
     const g = this.game;
-    for (const t of this.tiles.values()) if (t.type === 'spawner' && t.spawner) this._tickSpawner(t);
+    for (const t of this.tiles.values()) if (t.type === 'spawner' && t.spawner) this._tickSpawner(t); else if (t.type === 'conduit') this._tickConduit(t);
     const beaconUpdate = (Number(g.world.worldAge) || this.ticks) % 80 === 0;
     for (const t of this.tiles.values()) {
       if(t.type==='campfire'&&g.player&&Math.hypot(t.x-g.player.x,t.y-g.player.y,t.z-g.player.z)<64) {
@@ -436,6 +539,7 @@ export class TileEntityRenderer {
     const obj = new Node();
     obj.position.set(t.x, t.y, t.z);
     t.ownMeshes = [];
+    t.materials=null;
     let mat;
     switch (t.type) {
       case 'bell': {
@@ -538,6 +642,21 @@ export class TileEntityRenderer {
         obj.add(b.node);
         break;
       }
+      case 'brushable':{
+        // SuspiciousSandRenderer: only while dusted, with a hit direction and an item (ItemStack.of: id, Count, tag).
+        const face=t.data?.hit_direction,dusted=Number(props.dusted||0),saved=t.data?.item,def=saved&&g.items.byName.get(String(saved.id).replace(/^minecraft:/,''));
+        if(!def||def.name==='air'||!(Number(saved.Count??0)>0)||dusted<=0||!Number.isInteger(face)||face<0||face>5)break;
+        const item={id:def.id,count:Number(saved.Count),nbt:null,_renderTag:saved.tag||{}};
+        mat=entityMaterial(()=>g.assets.atlasTexture,{alphaTest:.1});const node=g.itemRenderer.objectFor(item,mat)?.obj;if(!node)break;
+        t.materials=privateItemMaterials(node);
+        applyTransform(node,g.itemRenderer.modelFor(item).display?.fixed);
+        const holder=new Node(),[x,y,z]=brushTranslation760(face,dusted);holder.position.set(x,.5+y,z);holder.rotation.y=(face>=4?176:86)*D2R;holder.scale.set(.5,.5,.5);holder.add(node);obj.add(holder);t.brushFace=face;
+        break;
+      }
+      case 'decorated_pot':{
+        const pot=buildPot760(t.shards||potShards760(null,null),props.facing);obj.add(pot.root);t.materials=pot.materials;mat=pot.materials[0];
+        break;
+      }
       case 'campfire': {
         const facing=['south','west','north','east'].indexOf(props.facing);
         const atlasMat=entityMaterial(()=>g.assets.atlasTexture,{alphaTest:.1});
@@ -621,6 +740,28 @@ export class TileEntityRenderer {
         for (const P of t.portalPasses) obj.addDrawable(mesh, material('endportal', () => A.texture(P.texture, { wrap: 'repeat' }), P.params, { blend: P.blend, depthWrite: true }));
         t.portalLayers = true;
         t.gateway = gateway;
+        break;
+      }
+      case 'conduit': {
+        // ConduitRenderer models: shell 6^3 and cage 8^3 (32x16), wind 16^3 frames 32 px apart, eye 8x8x0 (+0.01)
+        const box = (x, y, z, dx, dy, dz, inflate, u, v, w, h) => conduitBoxes([{ x, y, z, dx, dy, dz, inflate, mirror: false, u, v }], w, h);
+        const part = (mesh, m) => { const n = new Node(); n.matrix = new Float32Array(16); n.addDrawable(mesh, m); n.drawables[0].order = m.order || 0; obj.add(n); return n; };
+        const mats = {
+          shell: entityMaterial('entity/conduit/base.png', { alphaTest: 0.1, cull: true }),
+          cage: entityMaterial('entity/conduit/cage.png', { alphaTest: 0.1 }),
+          wind: entityMaterial('entity/conduit/wind.png', { alphaTest: 0.1 }),
+          windVertical: entityMaterial('entity/conduit/wind_vertical.png', { alphaTest: 0.1 }),
+          openEye: entityMaterial('entity/conduit/open_eye.png', { alphaTest: 0.1 }),
+          closedEye: entityMaterial('entity/conduit/closed_eye.png', { alphaTest: 0.1 }),
+        };
+        const wind = Array.from({ length: 22 }, (_, i) => box(-8, -8, -8, 16, 16, 16, 0, 0, 32 * i, 64, 704));
+        t.conduitParts = {
+          mats, wind,
+          shell: part(box(-3, -3, -3, 6, 6, 6, 0, 0, 0, 32, 16), mats.shell),
+          cage: part(box(-4, -4, -4, 8, 8, 8, 0, 0, 0, 32, 16), mats.cage),
+          wind1: part(wind[0], mats.wind), wind2: part(wind[0], mats.wind),
+          eye: part(box(-4, -4, 0, 8, 8, 0, 0.01, 0, 0, 16, 16), mats.closedEye),
+        };
         break;
       }
       default: break;
@@ -738,11 +879,13 @@ export class TileEntityRenderer {
       if (t.mat) {
         // Use the brightest neighbour for opaque-ish tiles
         let sky = g.world.getSkyLight(t.x, t.y, t.z), blk = g.world.getBlockLight(t.x, t.y, t.z);
-        for (const [ox, oy, oz] of [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+        if(t.type!=='decorated_pot'&&t.type!=='brushable')for (const [ox, oy, oz] of [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
           sky = Math.max(sky, g.world.getSkyLight(t.x + ox, t.y + oy, t.z + oz) - 1);
           blk = Math.max(blk, g.world.getBlockLight(t.x + ox, t.y + oy, t.z + oz) - 1);
         }
+        if(t.type==='brushable'&&Number.isInteger(t.brushFace)){const [ox,oy,oz]=SHULKER_FACING[t.brushFace];sky=g.world.getSkyLight(t.x+ox,t.y+oy,t.z+oz);blk=g.world.getBlockLight(t.x+ox,t.y+oy,t.z+oz);}
         t.mat.params.setLight(sky, blk);
+        for(const material of t.materials||[])material.params.setLight(sky,blk);
         if (t.type === 'sign' && t.signTextParams) {
           const index = ((Math.max(0, Math.min(15, sky)) << 4) + Math.max(0, Math.min(15, blk))) * 4;
           for (const params of t.signTextParams) for (let i = 0; i < 3; i++)
@@ -782,6 +925,8 @@ export class TileEntityRenderer {
         const f = t.prevLid + (t.lid - t.prevLid) * partial;
         t.shulkerLid.position.set(0, -f * 0.5 * 16, 0);
         t.shulkerLid.rotation.set(0, 270 * f * D2R, 0);
+      } else if (t.type === 'conduit' && t.conduitParts) {
+        this._frameConduit(t, partial);
       } else if (t.type === 'spawner') {
         g.entityRenderer.spawnerMob(t, partial);
       } else if (t.type === 'skull' && (t.dragonJaw || t.piglinEars)) {
