@@ -1669,6 +1669,8 @@ export class Game {
     const ctl = v ? this._vehicleController(v) : null;
     if (!ctl) this._dropVehicle();
     pl.rideTick(inp, rideImpulse);
+    // 1.12 EntityPlayer.onUpdate: updateSize runs while riding too, so a glide that the server ends on mounting gives the standing eye height back
+    pl.updateSize(this.world);
     if (v && v.kind === 'mob' && v.type === 100) {
       const was = this._rideJump;
       if (this.horseJumpCounter < 0) { this.horseJumpCounter++; if (this.horseJumpCounter === 0) this.horseJump = 0; }
